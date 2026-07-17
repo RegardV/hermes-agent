@@ -3222,6 +3222,23 @@ def run_job(
         else:
             _cron_timeout = 600.0
         _cron_inactivity_limit = _cron_timeout if _cron_timeout > 0 else None
+        # Grace window for in-flight provider responses: if the idle limit
+        # trips while the agent is waiting on an API response (activity desc
+        # "waiting for ..."), a slow-but-alive provider may still answer —
+        # keep waiting up to this much longer before killing. Activity
+        # resuming cancels the grace. Override via HERMES_CRON_TIMEOUT_GRACE
+        # env var; 0 disables (kill at the limit, pre-grace behavior).
+        _raw_cron_grace = os.getenv("HERMES_CRON_TIMEOUT_GRACE", "").strip()
+        _cron_grace = 300.0
+        if _raw_cron_grace:
+            try:
+                _cron_grace = max(0.0, float(_raw_cron_grace))
+            except (ValueError, TypeError):
+                logger.warning(
+                    "Invalid HERMES_CRON_TIMEOUT_GRACE=%r; using default 300s",
+                    _raw_cron_grace,
+                )
+                _cron_grace = 300.0
         _POLL_INTERVAL = 5.0
         # Keep the one-shot run_claim fresh while the run is alive (#62002):
         # the claim TTL is a dead-owner detector, but without a heartbeat a
@@ -3280,6 +3297,7 @@ def run_job(
                     result = _cron_future.result()
             else:
                 result = None
+                _grace_deadline = None
                 while True:
                     done, _ = concurrent.futures.wait(
                         {_cron_future}, timeout=_POLL_INTERVAL,
@@ -3290,15 +3308,37 @@ def run_job(
                     _heartbeat_run_claim_if_due()
                     # Agent still running — check inactivity.
                     _idle_secs = 0.0
+                    _idle_desc = ""
                     if hasattr(agent, "get_activity_summary"):
                         try:
                             _act = agent.get_activity_summary()
                             _idle_secs = _act.get("seconds_since_activity", 0.0)
+                            _idle_desc = str(_act.get("last_activity_desc") or "")
                         except Exception:
                             pass
-                    if _idle_secs >= _cron_inactivity_limit:
-                        _inactivity_timeout = True
-                        break
+                    if _idle_secs < _cron_inactivity_limit:
+                        # Activity resumed (e.g. the awaited response landed)
+                        # — cancel any pending grace and keep running.
+                        _grace_deadline = None
+                        continue
+                    # Idle limit hit. If the agent is mid provider call, the
+                    # response may still arrive (slow local models routinely
+                    # exceed the limit on a single generation) — grant one
+                    # grace window and keep watching for it before killing.
+                    if _cron_grace > 0 and _idle_desc.startswith("waiting for"):
+                        if _grace_deadline is None:
+                            _grace_deadline = time.monotonic() + _cron_grace
+                            logger.warning(
+                                "Job '%s' idle %.0fs (limit %.0fs) but a "
+                                "provider call is in flight (%s) — waiting up "
+                                "to %.0fs more for the response before killing",
+                                job_name, _idle_secs, _cron_inactivity_limit,
+                                _idle_desc, _cron_grace,
+                            )
+                        if time.monotonic() < _grace_deadline:
+                            continue
+                    _inactivity_timeout = True
+                    break
         except Exception:
             _cron_pool.shutdown(wait=False, cancel_futures=True)
             raise
@@ -3328,10 +3368,15 @@ def run_job(
             )
             if hasattr(agent, "interrupt"):
                 agent.interrupt("Cron job timed out (inactivity)")
+            _grace_note = (
+                f" + {int(_cron_grace)}s in-flight-response grace, no response arrived"
+                if _grace_deadline is not None
+                else ""
+            )
             raise TimeoutError(
                 f"Cron job '{job_name}' idle for "
-                f"{int(_secs_ago)}s (limit {int(_cron_inactivity_limit)}s) "
-                f"— last activity: {_last_desc}"
+                f"{int(_secs_ago)}s (limit {int(_cron_inactivity_limit)}s"
+                f"{_grace_note}) — last activity: {_last_desc}"
             )
 
         # Guard against non-dict returns from run_conversation under error conditions
