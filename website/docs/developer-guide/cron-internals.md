@@ -215,6 +215,8 @@ The script timeout defaults to 3600 seconds (1 hour). `_get_script_timeout()` re
 
 This timeout bounds the **pre-run script only**, not the agent. Skill-based / LLM-driven jobs run on a separate *inactivity*-based budget (`HERMES_CRON_TIMEOUT`, default 600s of idle time, `0` = unlimited) — they can run for hours as long as they keep calling tools or streaming tokens, and are only killed after the configured idle period with no activity. Scripts are dispatched to a persistent thread pool (not held under the tick lock), so a long-running script does not block other due jobs from firing.
 
+If the idle limit trips while the agent is mid provider call (activity `waiting for ...`), a grace window (`HERMES_CRON_TIMEOUT_GRACE`, default 300s, `0` disables) is granted before killing — a slow-but-alive response may still arrive. Activity resuming cancels the grace; a stuck tool (not a provider call) is still killed at the base limit with no grace.
+
 ### Provider Recovery
 
 `run_job()` passes the user's configured fallback providers and credential pool into the `AIAgent` instance:

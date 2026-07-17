@@ -159,6 +159,8 @@ Likely a delivery target issue (see Delivery Failures above), no output, or a re
 **Job hangs or times out**
 The scheduler uses an inactivity-based timeout (default 600s, configurable via `HERMES_CRON_TIMEOUT` env var, `0` for unlimited). The agent can run as long as it's actively calling tools — the timer only fires after sustained inactivity. Long-running jobs should use scripts to handle data collection and deliver only the result.
 
+If the idle limit trips while the agent is waiting on an in-flight provider response, a grace window (`HERMES_CRON_TIMEOUT_GRACE`, default 300s, `0` disables) is granted before killing, so a slow-but-alive response has a chance to still arrive.
+
 ### Check 3: Lock contention
 
 The scheduler uses file-based locking to prevent overlapping ticks. If two gateway instances are running (or a CLI session conflicts with a gateway), jobs may be delayed or skipped.
