@@ -1,11 +1,62 @@
 
+from pathlib import Path
+
+import pytest
+
 from hermes_cli import kanban_db as kb
+from hermes_cli import profiles as profiles_mod
 from hermes_cli.kanban_swarm import (
     SwarmWorkerSpec,
     create_swarm,
     latest_blackboard,
     post_blackboard_update,
 )
+
+
+@pytest.fixture
+def installed_profiles(monkeypatch):
+    """Pretend a fixed set of profiles is installed on this machine.
+
+    ``_team_profiles`` drops roster names that aren't installed, so roster
+    tests need a deterministic install list. ``profile_exists`` is patched
+    alongside it because the default-assignee resolution reads that instead.
+    """
+
+    def _install(*names):
+        monkeypatch.setattr(
+            profiles_mod, "profile_exists", lambda name: name in names
+        )
+        monkeypatch.setattr(
+            profiles_mod,
+            "list_profiles",
+            lambda: [
+                profiles_mod.ProfileInfo(
+                    name=n,
+                    path=Path("/nonexistent") / n,
+                    is_default=False,
+                    gateway_running=False,
+                    description=f"{n} profile",
+                )
+                for n in names
+            ],
+        )
+
+    return _install
+
+
+def _swarm_on_team(conn, roster, *, default_assignee="fallback-lead"):
+    return create_swarm(
+        conn,
+        goal="Ship the thing.",
+        workers=[
+            SwarmWorkerSpec(profile="alice", title="Part A", body="A"),
+            SwarmWorkerSpec(profile="mallory", title="Part B", body="B"),
+        ],
+        verifier_assignee="alice",
+        synthesizer_assignee="alice",
+        roster=roster,
+        default_assignee=default_assignee,
+    )
 
 
 def test_create_swarm_builds_parallel_workers_verifier_and_synthesizer(tmp_path):
@@ -113,5 +164,79 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
         )
         kb.recompute_ready(conn)
         assert kb.get_task(conn, created.synthesizer_id).status == "ready"
+    finally:
+        conn.close()
+
+
+def test_swarm_without_roster_keeps_every_requested_profile(tmp_path, installed_profiles):
+    installed_profiles("alice")
+    conn = kb.connect(tmp_path / "kanban.db")
+    try:
+        created = _swarm_on_team(conn, [])
+        workers = [kb.get_task(conn, tid) for tid in created.worker_ids]
+        assert [task.assignee for task in workers] == ["alice", "mallory"]
+        assert kb.get_task(conn, created.verifier_id).assignee == "alice"
+    finally:
+        conn.close()
+
+
+def test_swarm_roster_covering_every_worker_changes_nothing(tmp_path, installed_profiles):
+    installed_profiles("alice", "mallory")
+    conn = kb.connect(tmp_path / "kanban.db")
+    try:
+        created = _swarm_on_team(conn, ["alice", "mallory"])
+        workers = [kb.get_task(conn, tid) for tid in created.worker_ids]
+        assert [task.assignee for task in workers] == ["alice", "mallory"]
+        assert kb.get_task(conn, created.synthesizer_id).assignee == "alice"
+    finally:
+        conn.close()
+
+
+def test_swarm_reroutes_off_roster_worker_to_default_assignee(tmp_path, installed_profiles):
+    installed_profiles("alice", "mallory")
+    conn = kb.connect(tmp_path / "kanban.db")
+    try:
+        created = _swarm_on_team(conn, ["alice"])
+        workers = [kb.get_task(conn, tid) for tid in created.worker_ids]
+        # Rerouted, not dropped: the verifier gates on every worker card.
+        assert len(created.worker_ids) == 2
+        assert [task.assignee for task in workers] == ["alice", "fallback-lead"]
+        assert [task.title for task in workers] == ["Part A", "Part B"]
+    finally:
+        conn.close()
+
+
+def test_swarm_all_stale_roster_falls_back_to_every_profile(tmp_path, installed_profiles):
+    installed_profiles("alice", "mallory")
+    conn = kb.connect(tmp_path / "kanban.db")
+    try:
+        created = _swarm_on_team(conn, ["renamed-away", "never-installed"])
+        workers = [kb.get_task(conn, tid) for tid in created.worker_ids]
+        assert [task.assignee for task in workers] == ["alice", "mallory"]
+    finally:
+        conn.close()
+
+
+def test_swarm_reads_roster_from_the_active_board(tmp_path, installed_profiles):
+    """The CLI passes no roster — the board's team must still scope routing."""
+    installed_profiles("alice", "mallory")
+    kb.write_board_metadata(
+        kb.get_current_board(), roster=["alice"], default_assignee="alice",
+    )
+    conn = kb.connect(tmp_path / "kanban.db")
+    try:
+        created = create_swarm(
+            conn,
+            goal="Ship the thing.",
+            workers=[
+                SwarmWorkerSpec(profile="alice", title="Part A", body="A"),
+                SwarmWorkerSpec(profile="mallory", title="Part B", body="B"),
+            ],
+            verifier_assignee="mallory",
+            synthesizer_assignee="alice",
+        )
+        workers = [kb.get_task(conn, tid) for tid in created.worker_ids]
+        assert [task.assignee for task in workers] == ["alice", "alice"]
+        assert kb.get_task(conn, created.verifier_id).assignee == "alice"
     finally:
         conn.close()

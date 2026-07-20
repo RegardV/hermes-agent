@@ -16,12 +16,16 @@ new service.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
+import logging
 import sqlite3
 from typing import Any, Iterable, Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_decompose as kd
+
+logger = logging.getLogger(__name__)
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
 
@@ -63,6 +67,31 @@ def _require_text(value: str, field_name: str) -> str:
     return text
 
 
+def _board_metadata() -> dict:
+    """Active board metadata, or ``{}`` — board.json must never fail a swarm."""
+    try:
+        return kb.read_board_metadata(kb.get_current_board())
+    except Exception as exc:
+        logger.warning("swarm: failed to read board metadata: %s", exc)
+        return {}
+
+
+def _team_profiles(roster: object) -> set[str]:
+    """Profiles this swarm may assign to; empty set means "no team, anyone".
+
+    Same semantics the decomposer applies in
+    :func:`hermes_cli.kanban_decompose._build_roster`: roster names that
+    aren't installed are dropped, and a roster where *none* of the names
+    are installed widens back to "anyone" rather than funnelling the whole
+    swarm at one fallback profile.
+    """
+    wanted = set(kb.normalize_board_roster(roster))
+    if not wanted:
+        return set()
+    _, valid = kd._build_roster(wanted)
+    return valid & wanted
+
+
 def _swarm_context(root_id: str, goal: str) -> str:
     return (
         "\n\n## Swarm protocol\n"
@@ -90,12 +119,21 @@ def create_swarm(
     workspace_path: Optional[str] = None,
     priority: int = 0,
     idempotency_key: Optional[str] = None,
+    roster: Optional[Iterable[str]] = None,
+    default_assignee: Optional[str] = None,
 ) -> SwarmCreated:
     """Create a durable Kanban swarm graph.
 
     The returned graph is immediately dispatchable: the planning root is marked
     ``done`` with topology metadata, parallel workers are ``ready``, the verifier
     waits for every worker, and the synthesizer waits for the verifier.
+
+    ``roster`` / ``default_assignee`` default to the active board's team, so a
+    swarm routes to the same profiles the decomposer does. Any assignee off the
+    team is rerouted to the board's default assignee rather than rejected: the
+    verifier gates on *every* worker, so dropping or refusing one card would
+    strand the swarm, and rerouting is exactly what the decomposer does with an
+    assignee that isn't on the roster.
     """
 
     goal = _require_text(goal, "goal")
@@ -107,6 +145,33 @@ def create_swarm(
     for i, spec in enumerate(worker_specs, start=1):
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
+
+    board_meta = _board_metadata()
+    allowed = _team_profiles(board_meta.get("roster") if roster is None else roster)
+    assignees = [s.profile.strip() for s in worker_specs]
+    assignees += [verifier_assignee, synthesizer_assignee]
+    fallback = ""
+    if allowed and any(name not in allowed for name in assignees):
+        fallback = (default_assignee or "").strip() or kd._resolve_default_assignee(
+            kd._load_config(), board_meta
+        )
+
+    def route(profile: str, role: str) -> str:
+        if not fallback or profile in allowed:
+            return profile
+        logger.info(
+            "swarm: %s %r is not on the board roster — routing to default "
+            "assignee %r",
+            role, profile, fallback,
+        )
+        return fallback
+
+    worker_specs = [
+        replace(spec, profile=route(spec.profile.strip(), "worker"))
+        for spec in worker_specs
+    ]
+    verifier_assignee = route(verifier_assignee, "verifier")
+    synthesizer_assignee = route(synthesizer_assignee, "synthesizer")
 
     root = kb.create_task(
         conn,
