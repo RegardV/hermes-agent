@@ -1993,6 +1993,12 @@ class RenameBoardBody(BaseModel):
     # Board-level default project directory for new tasks. ``None`` =
     # leave unchanged; empty string = clear; a path = validate + set.
     default_workdir: Optional[str] = None
+    # Team: profiles this board routes work to. [] means every installed
+    # profile. None leaves the existing roster untouched (PATCH semantics).
+    roster: Optional[list[str]] = None
+    # Per-board overrides for the kanban.* globals of the same name.
+    orchestrator_profile: Optional[str] = None
+    default_assignee: Optional[str] = None
 
 
 def _board_counts(slug: str) -> dict[str, int]:
@@ -2105,6 +2111,9 @@ def rename_board(slug: str, payload: RenameBoardBody):
         icon=payload.icon,
         color=payload.color,
         default_workdir=default_workdir,
+        roster=payload.roster,
+        orchestrator_profile=payload.orchestrator_profile,
+        default_assignee=payload.default_assignee,
     )
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
     return {"board": meta}

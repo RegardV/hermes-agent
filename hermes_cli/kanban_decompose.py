@@ -41,7 +41,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import profiles as profiles_mod
@@ -177,49 +177,68 @@ def _load_config() -> dict:
         return {}
 
 
-def _resolve_orchestrator_profile(cfg: dict) -> str:
+def _first_installed(*candidates: object) -> str:
+    """First candidate that names an installed profile, else the active default.
+
+    Candidates are tried in precedence order and blanks are skipped, so a
+    caller can pass ``board_value, global_value`` without pre-filtering. A
+    name is never returned unless the profile exists — a stale board.json
+    entry must not strand work on a profile that was deleted or renamed.
+    """
+    for candidate in candidates:
+        name = str(candidate or "").strip()
+        if not name:
+            continue
+        try:
+            if profiles_mod.profile_exists(name):
+                return name
+        except Exception:
+            continue
+    try:
+        return profiles_mod.get_active_profile_name() or "default"
+    except Exception:
+        return "default"
+
+
+def _resolve_orchestrator_profile(cfg: dict, board_meta: Optional[dict] = None) -> str:
     """Resolve which profile owns the root/orchestration task after fan-out.
 
-    Falls back to the active default profile when ``kanban.orchestrator_profile``
-    is unset, so a task is never stranded for lack of an orchestrator.
+    Board metadata wins over global ``kanban.orchestrator_profile`` so two
+    teams can have different leads; both fall back to the active default
+    profile, so a task is never stranded for lack of an orchestrator.
     """
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
-    explicit = (kanban_cfg.get("orchestrator_profile") or "").strip()
-    if explicit:
-        try:
-            if profiles_mod.profile_exists(explicit):
-                return explicit
-        except Exception:
-            pass
-    # Fall back to the active default profile.
-    try:
-        return profiles_mod.get_active_profile_name() or "default"
-    except Exception:
-        return "default"
+    board_cfg = board_meta if isinstance(board_meta, dict) else {}
+    return _first_installed(
+        board_cfg.get("orchestrator_profile"),
+        kanban_cfg.get("orchestrator_profile"),
+    )
 
 
-def _resolve_default_assignee(cfg: dict) -> str:
+def _resolve_default_assignee(cfg: dict, board_meta: Optional[dict] = None) -> str:
     """Resolve which profile catches child tasks the orchestrator can't route."""
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
-    explicit = (kanban_cfg.get("default_assignee") or "").strip()
-    if explicit:
-        try:
-            if profiles_mod.profile_exists(explicit):
-                return explicit
-        except Exception:
-            pass
-    try:
-        return profiles_mod.get_active_profile_name() or "default"
-    except Exception:
-        return "default"
+    board_cfg = board_meta if isinstance(board_meta, dict) else {}
+    return _first_installed(
+        board_cfg.get("default_assignee"),
+        kanban_cfg.get("default_assignee"),
+    )
 
 
-def _build_roster() -> tuple[list[dict], set[str]]:
+def _build_roster(team: Optional[Iterable[str]] = None) -> tuple[list[dict], set[str]]:
     """Return (roster_for_prompt, valid_assignee_names).
 
     Each roster entry is ``{name, description, has_description}``. The
     valid-set is used after the LLM responds to rewrite invalid
     assignees to the default fallback.
+
+    ``team`` is the board's roster — the profiles that board routes work
+    to. Empty or None means every installed profile, which is the
+    historical behavior and what boards created before teams existed
+    still get. Names in ``team`` that aren't installed are dropped: the
+    board may reference a profile that was renamed or not installed yet,
+    and offering the LLM an assignee that can't be dispatched would
+    silently strand the task.
     """
     roster: list[dict] = []
     valid: set[str] = set()
@@ -228,6 +247,21 @@ def _build_roster() -> tuple[list[dict], set[str]]:
     except Exception as exc:
         logger.warning("decompose: failed to list profiles: %s", exc)
         return roster, valid
+    wanted = {str(n).strip() for n in (team or ()) if str(n).strip()}
+    if wanted:
+        selected = [p for p in all_profiles if p.name in wanted]
+        missing = wanted - {p.name for p in selected}
+        if missing:
+            logger.warning(
+                "decompose: board roster names %d profile(s) that are not "
+                "installed, ignoring them: %s",
+                len(missing),
+                ", ".join(sorted(missing)),
+            )
+        # An all-missing roster would leave the decomposer with nobody to
+        # route to, which strands every child task. Fall back to the full
+        # roster and let default_assignee catch the work.
+        all_profiles = selected or all_profiles
     for p in all_profiles:
         desc = (p.description or "").strip()
         roster.append({
@@ -291,11 +325,20 @@ def decompose_task(
         )
 
     cfg = _load_config()
-    orchestrator = _resolve_orchestrator_profile(cfg)
-    default_assignee = _resolve_default_assignee(cfg)
+    # The board this task lives on IS its team: its roster scopes who the
+    # decomposer may route to, and its lead/fallback override the globals.
+    # A board that has never been given a team reads as empty here, which
+    # means "everyone" — same behavior as before teams existed.
+    try:
+        board_meta = kb.read_board_metadata(kb.get_current_board())
+    except Exception as exc:
+        logger.warning("decompose: failed to read board metadata: %s", exc)
+        board_meta = {}
+    orchestrator = _resolve_orchestrator_profile(cfg, board_meta)
+    default_assignee = _resolve_default_assignee(cfg, board_meta)
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
     auto_promote = bool(kanban_cfg.get("auto_promote_children", True))
-    roster, valid_names = _build_roster()
+    roster, valid_names = _build_roster(board_meta.get("roster"))
 
     try:
         from agent.auxiliary_client import call_llm  # type: ignore

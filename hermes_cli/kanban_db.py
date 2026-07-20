@@ -632,6 +632,29 @@ def _default_board_display_name(slug: str) -> str:
     return " ".join(part.capitalize() for part in slug.replace("_", "-").split("-") if part) or slug
 
 
+def normalize_board_roster(value: Any) -> list:
+    """Coerce a board's ``roster`` to a clean list of profile names.
+
+    Strings only, trimmed, blanks dropped, de-duped, order preserved.
+    Anything that isn't a list (a bare string, an int, null) becomes ``[]``
+    — i.e. "no team", which reads as "every profile" downstream. A bare
+    string is NOT treated as a one-element roster on purpose: iterating it
+    character-wise is the exact silent-widening bug this guards against,
+    and guessing at intent would hide the malformed file instead of
+    degrading to the documented default.
+    """
+    if not isinstance(value, (list, tuple)):
+        return []
+    cleaned: list = []
+    for entry in value:
+        if isinstance(entry, (dict, list, tuple, set)):
+            continue
+        name = str(entry).strip()
+        if name and name not in cleaned:
+            cleaned.append(name)
+    return cleaned
+
+
 def read_board_metadata(board: Optional[str] = None) -> dict:
     """Return ``board.json`` contents (or synthesized defaults).
 
@@ -650,6 +673,14 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         "default_workdir": None,
         "created_at": None,
         "archived": False,
+        # Team: the profiles this board routes work to. Empty means "every
+        # installed profile" — the historical behavior, so existing boards
+        # are unaffected. See kanban_decompose._build_roster().
+        "roster": [],
+        # Per-board overrides for the kanban.* config of the same name. Empty
+        # falls back to the global config, then to the default profile.
+        "orchestrator_profile": "",
+        "default_assignee": "",
     }
     try:
         p = board_metadata_path(slug)
@@ -660,6 +691,16 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
                 # its directory — trust the filesystem.
                 raw["slug"] = slug
                 meta.update(raw)
+                # board.json is hand-editable, so a syntactically valid file
+                # can still hold the wrong TYPE. Normalize here rather than at
+                # the call sites: this is the one choke point every reader
+                # passes through, and an unnormalized roster either crashes
+                # the decomposer (non-iterable) or is iterated character-wise
+                # (string), silently widening the team to every profile.
+                meta["roster"] = normalize_board_roster(meta.get("roster"))
+                meta["orchestrator_profile"] = str(meta.get("orchestrator_profile") or "").strip()
+                meta["default_assignee"] = str(meta.get("default_assignee") or "").strip()
+                meta["archived"] = bool(meta.get("archived", False))
     except (OSError, json.JSONDecodeError):
         pass
     meta["db_path"] = str(kanban_db_path(slug))
@@ -675,6 +716,9 @@ def write_board_metadata(
     color: Optional[str] = None,
     archived: Optional[bool] = None,
     default_workdir: Optional[str] = None,
+    roster: Optional[Iterable[str]] = None,
+    orchestrator_profile: Optional[str] = None,
+    default_assignee: Optional[str] = None,
 ) -> dict:
     """Create / update ``board.json`` for ``board``.
 
@@ -698,6 +742,17 @@ def write_board_metadata(
         meta["archived"] = bool(archived)
     if default_workdir is not None:
         meta["default_workdir"] = str(default_workdir) if default_workdir else None
+    if roster is not None:
+        # Same normalization the read path applies, so a value can't be
+        # clean in one direction and junk in the other. Membership is NOT
+        # validated against installed profiles here — a board may
+        # legitimately name a profile that isn't installed yet (or was
+        # renamed); the decomposer drops unknown names at roster-build time.
+        meta["roster"] = normalize_board_roster(list(roster))
+    if orchestrator_profile is not None:
+        meta["orchestrator_profile"] = str(orchestrator_profile).strip()
+    if default_assignee is not None:
+        meta["default_assignee"] = str(default_assignee).strip()
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)

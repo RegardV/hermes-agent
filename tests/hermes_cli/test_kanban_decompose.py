@@ -349,3 +349,149 @@ def test_decompose_no_aux_client_configured(kanban_home):
     assert outcome.ok is False
     # call_llm's no-provider RuntimeError surfaces via the LLM-error branch.
     assert "LLM error" in outcome.reason
+
+
+# ── Teams: a board's roster scopes who the decomposer may route to ─────────
+
+
+def test_roster_defaults_to_every_profile_when_board_has_no_team(kanban_home):
+    """Boards created before teams existed have no roster and must keep
+    seeing the full profile list."""
+    patches = _patch_list_profiles(["alice", "bob", "carol"])
+    for p in patches:
+        p.start()
+    try:
+        roster, valid = decomp._build_roster(None)
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert valid == {"alice", "bob", "carol"}
+    assert [entry["name"] for entry in roster] == ["alice", "bob", "carol"]
+
+
+def test_roster_is_scoped_to_the_board_team(kanban_home):
+    patches = _patch_list_profiles(["alice", "bob", "carol"])
+    for p in patches:
+        p.start()
+    try:
+        roster, valid = decomp._build_roster(["alice", "carol"])
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert valid == {"alice", "carol"}
+    assert [entry["name"] for entry in roster] == ["alice", "carol"]
+
+
+def test_roster_drops_team_members_that_are_not_installed(kanban_home):
+    """A renamed or uninstalled profile must not be offered as an assignee —
+    the dispatcher could never run it."""
+    patches = _patch_list_profiles(["alice", "bob"])
+    for p in patches:
+        p.start()
+    try:
+        roster, valid = decomp._build_roster(["alice", "ghost"])
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert valid == {"alice"}
+    assert [entry["name"] for entry in roster] == ["alice"]
+
+
+def test_roster_falls_back_to_everyone_when_no_member_is_installed(kanban_home):
+    """An entirely stale roster would strand every child task, so fall back
+    to the full list and let default_assignee catch the work."""
+    patches = _patch_list_profiles(["alice", "bob"])
+    for p in patches:
+        p.start()
+    try:
+        roster, valid = decomp._build_roster(["ghost", "phantom"])
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert valid == {"alice", "bob"}
+
+
+def test_board_lead_overrides_the_global_config(kanban_home):
+    cfg = {"kanban": {"orchestrator_profile": "alice", "default_assignee": "alice"}}
+    patches = _patch_list_profiles(["alice", "bob"])
+    for p in patches:
+        p.start()
+    try:
+        board = {"orchestrator_profile": "bob", "default_assignee": "bob"}
+        assert decomp._resolve_orchestrator_profile(cfg, board) == "bob"
+        assert decomp._resolve_default_assignee(cfg, board) == "bob"
+        # No board override → the global still wins.
+        assert decomp._resolve_orchestrator_profile(cfg, {}) == "alice"
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def test_board_lead_that_no_longer_exists_falls_back(kanban_home):
+    """A stale board.json must not strand the root task on a deleted profile."""
+    cfg = {"kanban": {"orchestrator_profile": "bob"}}
+    patches = _patch_list_profiles(["alice", "bob"])
+    for p in patches:
+        p.start()
+    try:
+        assert decomp._resolve_orchestrator_profile(cfg, {"orchestrator_profile": "ghost"}) == "bob"
+        # Neither exists → active default profile.
+        assert decomp._resolve_orchestrator_profile({}, {"orchestrator_profile": "ghost"}) == "alice"
+    finally:
+        for p in patches:
+            p.stop()
+
+
+def test_board_metadata_normalizes_a_roster(kanban_home):
+    """board.json is user-editable and arrives over REST — blanks, dupes and
+    non-strings must not reach the decomposer."""
+    kb.create_board("squad")
+    meta = kb.write_board_metadata("squad", roster=["  alice ", "bob", "alice", "", "  "])
+
+    assert meta["roster"] == ["alice", "bob"]
+    assert kb.read_board_metadata("squad")["roster"] == ["alice", "bob"]
+
+    # PATCH semantics: unspecified fields are preserved, [] clears the team.
+    kb.write_board_metadata("squad", name="Squad")
+    assert kb.read_board_metadata("squad")["roster"] == ["alice", "bob"]
+    kb.write_board_metadata("squad", roster=[])
+    assert kb.read_board_metadata("squad")["roster"] == []
+
+
+def test_board_metadata_normalizes_a_hand_edited_roster(kanban_home):
+    """board.json is hand-editable, so a syntactically valid file can still
+    hold the wrong TYPE. An unnormalized roster either crashes the decomposer
+    (non-iterable) or gets iterated character-wise (string), silently widening
+    the team to every profile."""
+    import json as _json
+
+    kb.create_board("squad")
+    path = kb.board_metadata_path("squad")
+
+    for bad in ("alice", 5, True, None, {"a": 1}):
+        path.write_text(_json.dumps({"roster": bad}), encoding="utf-8")
+        assert kb.read_board_metadata("squad")["roster"] == [], bad
+        # Must not raise out of the decomposer either.
+        patches = _patch_list_profiles(["alice", "bob"])
+        for p in patches:
+            p.start()
+        try:
+            _, valid = decomp._build_roster(kb.read_board_metadata("squad")["roster"])
+        finally:
+            for p in patches:
+                p.stop()
+        assert valid == {"alice", "bob"}
+
+    # Junk entries inside a real list are dropped, good ones survive.
+    path.write_text(_json.dumps({"roster": ["alice", "", {"x": 1}, "alice", 7]}), encoding="utf-8")
+    assert kb.read_board_metadata("squad")["roster"] == ["alice", "7"]
+
+    # Non-string scalars in the other new fields degrade instead of leaking.
+    path.write_text(_json.dumps({"orchestrator_profile": 5, "archived": "yes"}), encoding="utf-8")
+    meta = kb.read_board_metadata("squad")
+    assert meta["orchestrator_profile"] == "5"
+    assert meta["archived"] is True
