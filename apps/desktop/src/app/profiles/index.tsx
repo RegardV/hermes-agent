@@ -19,12 +19,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   createProfile,
   deleteProfile,
+  getKanbanBoards,
   getProfileSoul,
+  getSkills,
+  getToolsets,
   type ProfileInfo,
   renameProfile,
+  toggleSkill,
+  toggleToolset,
+  updateKanbanBoardTeam,
   updateProfileSoul
 } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import { AlertTriangle, Save } from '@/lib/icons'
 import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
 import { slug } from '@/lib/sanitize'
@@ -48,6 +55,11 @@ import {
   PanelRowMenu,
   PanelSectionLabel
 } from '../overlays/panel'
+
+import { AgentCard, AppearanceSection } from './agent-card'
+import { IdentitySection } from './identity-section'
+import { TeamLeadSection } from './team-lead-section'
+import { type ToggleItem, ToggleListSection } from './toggle-list-section'
 
 const PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
@@ -74,13 +86,9 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
     try {
       const list = await refreshProfiles()
       setProfiles(list)
-      setSelectedName(current => {
-        if (current && list.some(p => p.name === current)) {
-          return current
-        }
-
-        return list.find(p => p.is_default)?.name ?? list[0]?.name ?? null
-      })
+      // Keep a still-valid selection, but never pick one: the panel opens on
+      // the agent grid, and auto-selecting would hide it behind a detail pane.
+      setSelectedName(current => (current && list.some(p => p.name === current) ? current : null))
     } catch (err) {
       notifyError(err, p.failedLoad)
     }
@@ -97,7 +105,7 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
       return null
     }
 
-    return profiles.find(p => p.name === selectedName) ?? profiles[0] ?? null
+    return profiles.find(p => p.name === selectedName) ?? null
   }, [profiles, selectedName])
 
   const visibleProfiles = useMemo(() => {
@@ -222,9 +230,15 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
             </PanelList>
 
             {selected ? (
-              <ProfileDetail key={selected.name} profile={selected} />
+              <ProfileDetail
+                allProfiles={profiles}
+                key={selected.name}
+                onBack={() => setSelectedName(null)}
+                onRefresh={() => void refresh()}
+                profile={selected}
+              />
             ) : (
-              <PanelEmpty description={p.selectPrompt} icon="account" />
+              <AgentGrid onSelect={setSelectedName} profiles={visibleProfiles} selectedName={selectedName} />
             )}
           </PanelBody>
         </>
@@ -337,13 +351,116 @@ function ProfileGlyph({ color, isDefault, name }: { color: null | string; isDefa
   )
 }
 
-function ProfileDetail({ profile }: { profile: ProfileInfo }) {
+/** The panel's home view: every agent as a square card. Shown until one is
+ *  picked, so the panel opens on the roster rather than an empty right pane. */
+function AgentGrid({
+  onSelect,
+  profiles,
+  selectedName
+}: {
+  onSelect: (name: string) => void
+  profiles: ProfileInfo[]
+  selectedName: null | string
+}) {
+  return (
+    <div className="min-w-0 flex-1 overflow-auto p-4">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-3">
+        {profiles.map(profile => (
+          <AgentCard
+            key={profile.name}
+            onSelect={() => onSelect(profile.name)}
+            profile={profile}
+            selected={profile.name === selectedName}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// Module-level so their identity is stable across renders — ToggleListSection
+// reloads whenever `load` changes. Each call names its target profile, so the
+// app-wide active profile is never retargeted and two panels can't race.
+const loadToolsets = async (profile: string): Promise<ToggleItem[]> =>
+  (await getToolsets(profile))
+    .filter(toolset => isDesktopToolsetVisible(toolset.name))
+    .map(toolset => ({
+      description: toolset.description,
+      enabled: toolset.enabled,
+      label: toolset.label || toolset.name,
+      name: toolset.name
+    }))
+
+const saveToolset = (profile: string, name: string, enabled: boolean) => toggleToolset(name, enabled, profile)
+
+const loadSkills = async (profile: string): Promise<ToggleItem[]> =>
+  (await getSkills(profile)).map(skill => ({
+    description: skill.description,
+    enabled: skill.enabled,
+    label: skill.name,
+    name: skill.name
+  }))
+
+const saveSkill = (profile: string, name: string, enabled: boolean) => toggleSkill(name, enabled, profile)
+
+// Teams are boards. Membership lives in the board's roster — one list per
+// team rather than a copy in every profile.yaml — so "which teams is this
+// profile on" is a reverse lookup. An empty roster means the board routes to
+// every profile, which is how boards behaved before teams existed; showing
+// that as "on" would be a lie, so it reads as off with the count as the hint.
+const loadTeams = async (profile: string): Promise<ToggleItem[]> =>
+  (await getKanbanBoards()).boards.map(board => ({
+    description:
+      board.roster && board.roster.length > 0
+        ? `${board.roster.length} member${board.roster.length === 1 ? '' : 's'}`
+        : 'open to every profile',
+    enabled: (board.roster ?? []).includes(profile),
+    label: board.name || board.slug,
+    name: board.slug
+  }))
+
+const saveTeam = async (profile: string, slug: string, enabled: boolean) => {
+  // Read-modify-write: the endpoint replaces the roster wholesale. Re-read
+  // rather than trusting the list we rendered, so a team edited elsewhere
+  // since load doesn't get clobbered back to a stale membership.
+  const board = (await getKanbanBoards()).boards.find(b => b.slug === slug)
+
+  if (!board) {
+    throw new Error(`Board ${slug} no longer exists`)
+  }
+
+  const current = board.roster ?? []
+  const next = enabled ? [...new Set([...current, profile])] : current.filter(name => name !== profile)
+
+  return updateKanbanBoardTeam(slug, next)
+}
+
+function ProfileDetail({
+  allProfiles,
+  onBack,
+  onRefresh,
+  profile
+}: {
+  allProfiles: ProfileInfo[]
+  onBack: () => void
+  onRefresh: () => void
+  profile: ProfileInfo
+}) {
   const { t } = useI18n()
   const p = t.profiles
 
   return (
     <PanelDetail>
       <header className="space-y-3">
+        <button
+          className="-ml-1 flex items-center gap-1 rounded px-1 py-0.5 text-[0.68rem] text-muted-foreground transition-colors hover:text-foreground"
+          onClick={onBack}
+          type="button"
+        >
+          <Codicon name="arrow-left" size="0.7rem" />
+          All agents
+        </button>
+
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profile.name}</h3>
@@ -372,6 +489,36 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
           ]}
         />
       </header>
+
+      <AppearanceSection onSaved={onRefresh} profile={profile} />
+
+      <IdentitySection onSaved={onRefresh} profile={profile} />
+
+      <ToggleListSection
+        load={loadToolsets}
+        profile={profile.name}
+        subtitle="Toolsets this profile can use."
+        title="Tools"
+        toggle={saveToolset}
+      />
+
+      <ToggleListSection
+        load={loadSkills}
+        profile={profile.name}
+        subtitle="Skills installed in this profile."
+        title="Skills"
+        toggle={saveSkill}
+      />
+
+      <ToggleListSection
+        load={loadTeams}
+        profile={profile.name}
+        subtitle="Boards whose work this profile can be assigned."
+        title="Teams"
+        toggle={saveTeam}
+      />
+
+      <TeamLeadSection profile={profile} profiles={allProfiles} />
 
       <SoulEditor profileName={profile.name} />
     </PanelDetail>
