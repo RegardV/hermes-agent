@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { PageLoader } from '@/components/page-loader'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getKanbanBoards, type KanbanBoard, updateKanbanBoardLead } from '@/hermes'
+import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import type { ProfileInfo } from '@/types/hermes'
@@ -18,6 +19,8 @@ const INHERIT = '__inherit__'
  *  listed: a lead who isn't on the roster can't be routed work, so offering
  *  every board here would invite a config that silently strands tasks. */
 export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; profiles: ProfileInfo[] }) {
+  const { t } = useI18n()
+  const p = t.profiles
   const [boards, setBoards] = useState<null | KanbanBoard[]>(null)
   const [error, setError] = useState<null | string>(null)
   const [saving, setSaving] = useState<null | string>(null)
@@ -32,10 +35,10 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
       }
     } catch (err) {
       if (requested.current === profile.name) {
-        setError(err instanceof Error ? err.message : 'Failed to load teams')
+        setError(err instanceof Error ? err.message : p.failedLoadTeams)
       }
     }
-  }, [profile.name])
+  }, [p, profile.name])
 
   useEffect(() => {
     requested.current = profile.name
@@ -51,10 +54,10 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
 
     try {
       await updateKanbanBoardLead(board.slug, { [field]: next })
-      notify({ kind: 'success', title: 'Team updated', message: board.name || board.slug })
+      notify({ kind: 'success', title: p.teamUpdated, message: board.name || board.slug })
       await load()
     } catch (err) {
-      notifyError(err, 'Could not update the team')
+      notifyError(err, p.failedUpdateTeam)
     } finally {
       setSaving(null)
     }
@@ -63,12 +66,10 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
   return (
     <section className="space-y-2">
       <div className="flex items-center gap-2">
-        <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">Team lead</PanelSectionLabel>
+        <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">{p.teamLeadTitle}</PanelSectionLabel>
         {boards && boards.length > 0 && <PanelPill tone="muted">{boards.length}</PanelPill>}
       </div>
-      <p className="text-xs text-muted-foreground">
-        Who owns the root task after a team&apos;s work is fanned out, and who catches anything unroutable.
-      </p>
+      <p className="text-xs text-muted-foreground">{p.teamLeadDesc}</p>
 
       {error ? (
         <div className="flex items-start gap-2 rounded bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -76,11 +77,9 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
           <span>{error}</span>
         </div>
       ) : !boards ? (
-        <PageLoader className="min-h-16" label="Loading teams…" />
+        <PageLoader className="min-h-16" label={p.teamsLoading} />
       ) : boards.length === 0 ? (
-        <p className="text-xs text-muted-foreground/55">
-          Add this profile to a team above to set that team&apos;s lead.
-        </p>
+        <p className="text-xs text-muted-foreground/55">{p.teamLeadEmpty}</p>
       ) : (
         <ul className="space-y-3 rounded border border-foreground/10 p-2.5">
           {boards.map(board => (
@@ -88,8 +87,8 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
               <p className="text-xs font-medium text-foreground">{board.name || board.slug}</p>
               {(
                 [
-                  ['orchestrator_profile', 'Lead'],
-                  ['default_assignee', 'Fallback']
+                  ['orchestrator_profile', p.teamLeadRole],
+                  ['default_assignee', p.teamFallbackRole]
                 ] as const
               ).map(([field, label]) => (
                 <div className="flex items-center gap-2" key={field}>
@@ -103,7 +102,7 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value={INHERIT}>Inherit global default</SelectItem>
+                      <SelectItem value={INHERIT}>{p.teamInheritDefault}</SelectItem>
                       {profiles.map(candidate => (
                         <SelectItem key={candidate.name} value={candidate.name}>
                           {candidate.display_name?.trim() || candidate.name}

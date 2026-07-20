@@ -35,6 +35,7 @@ import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { PROFILE_SWATCHES, profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
+import { profileInitial, profileLabel } from '@/lib/profile-label'
 import {
   REORDER_DRAG_TRANSITION_CSS,
   REORDER_RAIL_TRANSITION,
@@ -234,7 +235,7 @@ export function ProfileRail() {
           <ProfilePill
             active={isAll || onDefault}
             glyph={isAll ? 'layers' : 'home'}
-            label={onDefault ? p.showAllProfiles : p.switchToProfile(defaultProfile.name)}
+            label={onDefault ? p.showAllProfiles : p.switchToProfile(profileLabel(defaultProfile))}
             onSelect={() => (onDefault ? setShowAllProfiles(true) : selectProfile(defaultProfile.name))}
           />
         ) : (
@@ -246,7 +247,7 @@ export function ProfileRail() {
         <ProfilePill
           active
           glyph="home"
-          label={defaultProfile.name}
+          label={profileLabel(defaultProfile)}
           onSelect={() => selectProfile(defaultProfile.name)}
         />
       )}
@@ -287,7 +288,8 @@ export function ProfileRail() {
                       active={!isAll && normalizeProfileKey(profile.name) === activeKey}
                       color={resolveProfileColor(profile.name, colors)}
                       key={profile.name}
-                      label={profile.name}
+                      label={profileLabel(profile)}
+                      name={profile.name}
                       onDelete={() => setPendingDelete(profile)}
                       onEditSoul={() => setPendingSoul(profile.name)}
                       onRecolor={color => setProfileColor(profile.name, color)}
@@ -463,6 +465,7 @@ function ProfileDropdown({
           <ProfileDropdownItem
             color={resolveProfileColor(profile.name, colors)}
             key={profile.name}
+            label={profileLabel(profile)}
             name={profile.name}
           />
         ))}
@@ -473,8 +476,10 @@ function ProfileDropdown({
 
 // One dropdown row per profile — its own component so each row can own a
 // hover-intent prewarm timer (see useProfilePrewarm).
-function ProfileDropdownItem({ color, name }: { color: null | string; name: string }) {
+function ProfileDropdownItem({ color, label, name }: { color: null | string; label: string; name: string }) {
   const hue = color ?? 'var(--ui-text-quaternary)'
+  // `name` stays the identity everywhere it matters — the select value and the
+  // prewarm target; `label` is only what the user reads.
   const { cancelPrewarm, startPrewarm } = useProfilePrewarm(name)
 
   return (
@@ -485,9 +490,9 @@ function ProfileDropdownItem({ color, name }: { color: null | string; name: stri
           className="grid size-4 shrink-0 place-items-center rounded-[3px] text-[0.5rem] font-semibold uppercase leading-none"
           style={{ backgroundColor: profileColorSoft(hue, 22), color: color ?? undefined }}
         >
-          {name.replace(/[^a-z0-9]/gi, '').charAt(0) || '?'}
+          {profileInitial(label)}
         </span>
-        <span className="truncate">{name}</span>
+        <span className="truncate">{label}</span>
       </span>
     </SelectItem>
   )
@@ -525,7 +530,9 @@ function ProfilePill({ active, glyph, label, onSelect }: ProfilePillProps) {
 interface ProfileSquareProps {
   active: boolean
   color: null | string
+  // What the square reads as; `name` stays the profile's identity (sort key).
   label: string
+  name: string
   onSelect: () => void
   onRecolor: (color: null | string) => void
   onRename: () => void
@@ -548,6 +555,7 @@ function ProfileSquare({
   active,
   color,
   label,
+  name,
   onDelete,
   onEditSoul,
   onRecolor,
@@ -565,7 +573,7 @@ function ProfileSquare({
   const { cancelPrewarm, startPrewarm } = useProfilePrewarm(label)
 
   const { attributes, isDragging, listeners, setNodeRef, transform, transition } = useSortable({
-    id: label,
+    id: name,
     transition: RAIL_TRANSITION
   })
 
@@ -659,7 +667,7 @@ function ProfileSquare({
                     }}
                     onPointerUp={clearPress}
                   >
-                    {label.replace(/[^a-z0-9]/gi, '').charAt(0) || '?'}
+                    {profileInitial(label)}
                   </button>
                 </TooltipTrigger>
               </ContextMenuTrigger>

@@ -9,6 +9,7 @@ import type { DesktopMarketplaceSearchItem } from '@/global'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
+import { profileLabel } from '@/lib/profile-label'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -277,8 +278,8 @@ export function AppearanceSettings() {
   // than one profile (single-profile installs never see the distinction).
   const showProfileNote = profiles.length > 1
 
-  const activeProfileName =
-    profiles.find(profile => normalizeProfileKey(profile.name) === activeProfileKey)?.name ?? activeProfileKey
+  const activeProfile = profiles.find(profile => normalizeProfileKey(profile.name) === activeProfileKey)
+  const activeProfileName = activeProfile ? profileLabel(activeProfile) : activeProfileKey
 
   const modeOptions = MODE_OPTIONS.map(({ id, icon }) => ({ icon, id, label: t.settings.modeOptions[id].label }))
 

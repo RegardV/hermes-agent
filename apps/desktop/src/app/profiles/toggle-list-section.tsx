@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { PageLoader } from '@/components/page-loader'
 import { Switch } from '@/components/ui/switch'
+import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { notifyError } from '@/store/notifications'
 
@@ -17,6 +18,10 @@ export interface ToggleItem {
 interface ToggleListSectionProps {
   /** Fetch the items for `profile`. Must target the profile explicitly. */
   load: (profile: string) => Promise<ToggleItem[]>
+  /** Translated per-list copy — the caller owns the wording so the generic
+   *  component never has to build sentences out of its own title. */
+  loadFailedLabel: string
+  loadingLabel: string
   profile: string
   /** Persist one toggle for `profile`. */
   toggle: (profile: string, name: string, enabled: boolean) => Promise<unknown>
@@ -27,7 +32,16 @@ interface ToggleListSectionProps {
 /** Enable/disable list scoped to one profile — shared by Tools and Skills,
  *  which differ only in which endpoints they call. Writes are optimistic and
  *  roll back on failure, so a rejected toggle doesn't leave the switch lying. */
-export function ToggleListSection({ load, profile, subtitle, title, toggle }: ToggleListSectionProps) {
+export function ToggleListSection({
+  load,
+  loadFailedLabel,
+  loadingLabel,
+  profile,
+  subtitle,
+  title,
+  toggle
+}: ToggleListSectionProps) {
+  const { t } = useI18n()
   const [items, setItems] = useState<null | ToggleItem[]>(null)
   const [error, setError] = useState<null | string>(null)
   const [pending, setPending] = useState<Set<string>>(new Set())
@@ -49,11 +63,11 @@ export function ToggleListSection({ load, profile, subtitle, title, toggle }: To
         }
       } catch (err) {
         if (requested.current === profile) {
-          setError(err instanceof Error ? err.message : `Failed to load ${title.toLowerCase()}`)
+          setError(err instanceof Error ? err.message : loadFailedLabel)
         }
       }
     })()
-  }, [load, profile, title])
+  }, [load, loadFailedLabel, profile])
 
   async function handleToggle(item: ToggleItem, enabled: boolean) {
     setItems(current => current?.map(i => (i.name === item.name ? { ...i, enabled } : i)) ?? current)
@@ -63,7 +77,7 @@ export function ToggleListSection({ load, profile, subtitle, title, toggle }: To
       await toggle(profile, item.name, enabled)
     } catch (err) {
       setItems(current => current?.map(i => (i.name === item.name ? { ...i, enabled: !enabled } : i)) ?? current)
-      notifyError(err, `Failed to update ${item.label}`)
+      notifyError(err, t.profiles.failedToggle(item.label))
     } finally {
       setPending(current => {
         const next = new Set(current)
@@ -91,9 +105,9 @@ export function ToggleListSection({ load, profile, subtitle, title, toggle }: To
           <span>{error}</span>
         </div>
       ) : !items ? (
-        <PageLoader className="min-h-20" label={`Loading ${title.toLowerCase()}…`} />
+        <PageLoader className="min-h-20" label={loadingLabel} />
       ) : items.length === 0 ? (
-        <p className="text-xs text-muted-foreground/55">None available.</p>
+        <p className="text-xs text-muted-foreground/55">{t.profiles.noneAvailable}</p>
       ) : (
         <ul className="max-h-64 divide-y divide-foreground/5 overflow-auto rounded border border-foreground/10">
           {items.map(item => (

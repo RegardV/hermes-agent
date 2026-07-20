@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { deleteProfileAvatar, setProfileAvatar, updateProfileDisplayName } from '@/hermes'
+import { useI18n } from '@/i18n'
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
+import { profileInitial, profileLabel } from '@/lib/profile-label'
 import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
 import { $profileColors } from '@/store/profile'
@@ -19,10 +21,6 @@ const FALLBACK_TINT = 'var(--ui-text-quaternary)'
 
 function avatarFilePath(profile: ProfileInfo): string {
   return `${profile.path}/avatar`
-}
-
-export function profileLabel(profile: ProfileInfo): string {
-  return profile.display_name?.trim() || profile.name
 }
 
 /** Loads a profile's avatar as a data URL. `cacheBust` forces a re-read after
@@ -65,6 +63,7 @@ interface AgentCardProps {
 
 /** Square agent card: face, name, role. The grid's unit. */
 export function AgentCard({ onSelect, profile, selected }: AgentCardProps) {
+  const { t } = useI18n()
   const avatar = useAvatar(profile, 0)
   const colors = useStore($profileColors)
   const color = resolveProfileColor(profile.name, colors)
@@ -88,7 +87,7 @@ export function AgentCard({ onSelect, profile, selected }: AgentCardProps) {
         {avatar ? (
           <img alt="" className="size-full object-cover" src={avatar} />
         ) : (
-          label.slice(0, 1)
+          profileInitial(label)
         )}
       </span>
 
@@ -99,7 +98,7 @@ export function AgentCard({ onSelect, profile, selected }: AgentCardProps) {
             {profile.description}
           </span>
         ) : (
-          <span className="mt-0.5 block text-[0.62rem] text-muted-foreground/45">no role set</span>
+          <span className="mt-0.5 block text-[0.62rem] text-muted-foreground/45">{t.profiles.noRole}</span>
         )}
       </span>
     </button>
@@ -109,6 +108,8 @@ export function AgentCard({ onSelect, profile, selected }: AgentCardProps) {
 /** Name + avatar editor for the detail pane. Both fields ship with the profile
  *  on `hermes profile export` / distribution install. */
 export function AppearanceSection({ onSaved, profile }: { onSaved: () => void; profile: ProfileInfo }) {
+  const { t } = useI18n()
+  const p = t.profiles
   const saved = profile.display_name ?? ''
   const [name, setName] = useState(saved)
   const [busy, setBusy] = useState(false)
@@ -131,7 +132,7 @@ export function AppearanceSection({ onSaved, profile }: { onSaved: () => void; p
       setCacheBust(value => value + 1)
       onSaved()
     } catch (err) {
-      notifyError(err, 'Could not update the profile')
+      notifyError(err, p.failedUpdateProfile)
     } finally {
       setBusy(false)
     }
@@ -149,21 +150,21 @@ export function AppearanceSection({ onSaved, profile }: { onSaved: () => void; p
           contentType: file.type,
           filename: file.name
         }),
-      'Avatar updated'
+      p.avatarUpdated
     )
   }
 
   return (
     <section className="flex items-start gap-3">
       <button
-        aria-label="Change avatar"
+        aria-label={p.changeAvatar}
         className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-full text-xl font-semibold uppercase transition-opacity hover:opacity-80"
         disabled={busy}
         onClick={() => fileRef.current?.click()}
         style={{ backgroundColor: profileColorSoft(color ?? FALLBACK_TINT, 22), color: color ?? undefined }}
         type="button"
       >
-        {avatar ? <img alt="" className="size-full object-cover" src={avatar} /> : profileLabel(profile).slice(0, 1)}
+        {avatar ? <img alt="" className="size-full object-cover" src={avatar} /> : profileInitial(profileLabel(profile))}
       </button>
 
       <input
@@ -183,22 +184,20 @@ export function AppearanceSection({ onSaved, profile }: { onSaved: () => void; p
           className="w-full rounded border border-foreground/15 bg-transparent px-2 py-1 text-sm outline-none focus-visible:border-primary/60"
           disabled={busy}
           maxLength={120}
-          onBlur={() => name !== saved && void run(() => updateProfileDisplayName(profile.name, name), 'Name saved')}
+          onBlur={() => name !== saved && void run(() => updateProfileDisplayName(profile.name, name), p.nameSaved)}
           onChange={event => setName(event.target.value)}
           placeholder={profile.name}
           value={name}
         />
-        <p className="text-[0.66rem] text-muted-foreground/70">
-          Display name and picture travel with the profile on export.
-        </p>
+        <p className="text-[0.66rem] text-muted-foreground/70">{p.appearanceDesc}</p>
         {profile.has_avatar && (
           <Button
             disabled={busy}
-            onClick={() => void run(() => deleteProfileAvatar(profile.name), 'Avatar removed')}
+            onClick={() => void run(() => deleteProfileAvatar(profile.name), p.avatarRemoved)}
             size="sm"
             variant="ghost"
           >
-            Remove picture
+            {p.removePicture}
           </Button>
         )}
       </div>

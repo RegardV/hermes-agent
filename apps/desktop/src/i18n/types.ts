@@ -1208,6 +1208,52 @@ export interface Translations {
     failedSaveSoul: string
     failedCreate: string
     failedRename: string
+    allAgents: string
+    noRole: string
+    changeAvatar: string
+    appearanceDesc: string
+    removePicture: string
+    avatarUpdated: string
+    avatarRemoved: string
+    nameSaved: string
+    failedUpdateProfile: string
+    identityTitle: string
+    identityDesc: string
+    identityPlaceholder: string
+    identityReview: string
+    identityUnsaved: string
+    generateDescription: string
+    generatingDescription: string
+    saveDescription: string
+    descriptionSaved: string
+    descriptionNotGenerated: string
+    failedSaveDescription: string
+    failedGenerateDescription: string
+    noneAvailable: string
+    failedToggle: (label: string) => string
+    toolsTitle: string
+    toolsSubtitle: string
+    toolsLoading: string
+    failedLoadTools: string
+    skillsTitle: string
+    skillsSubtitle: string
+    skillsLoading: string
+    failedLoadSkills: string
+    teamsTitle: string
+    teamsSubtitle: string
+    teamsLoading: string
+    failedLoadTeams: string
+    teamMembers: (count: number) => string
+    teamOpenToAll: string
+    teamMissing: (slug: string) => string
+    teamLeadTitle: string
+    teamLeadDesc: string
+    teamLeadEmpty: string
+    teamLeadRole: string
+    teamFallbackRole: string
+    teamInheritDefault: string
+    teamUpdated: string
+    failedUpdateTeam: string
   }
 
   cron: {

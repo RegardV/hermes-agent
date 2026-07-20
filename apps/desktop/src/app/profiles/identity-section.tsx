@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { GenerateButton } from '@/components/ui/generate-button'
 import { Textarea } from '@/components/ui/textarea'
 import { describeProfileAuto, updateProfileDescription } from '@/hermes'
+import { useI18n } from '@/i18n'
 import { AlertTriangle, Save } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import type { ProfileInfo } from '@/types/hermes'
@@ -16,6 +17,8 @@ import { PanelPill, PanelSectionLabel } from '../overlays/panel'
 // generates one through the auxiliary LLM (POST .../describe-auto), which
 // mirrors `hermes profile describe <name> --auto`.
 export function IdentitySection({ onSaved, profile }: { onSaved: () => void; profile: ProfileInfo }) {
+  const { t } = useI18n()
+  const p = t.profiles
   const saved = profile.description ?? ''
   const [text, setText] = useState(saved)
   const [saving, setSaving] = useState(false)
@@ -38,10 +41,10 @@ export function IdentitySection({ onSaved, profile }: { onSaved: () => void; pro
 
     try {
       await updateProfileDescription(profile.name, text)
-      notify({ kind: 'success', title: 'Description saved', message: profile.name })
+      notify({ kind: 'success', title: p.descriptionSaved, message: profile.name })
       onSaved()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save description')
+      setError(err instanceof Error ? err.message : p.failedSaveDescription)
     } finally {
       setSaving(false)
     }
@@ -55,7 +58,7 @@ export function IdentitySection({ onSaved, profile }: { onSaved: () => void; pro
       const result = await describeProfileAuto(profile.name)
 
       if (!result.ok) {
-        setError(result.reason ?? 'Could not generate a description')
+        setError(result.reason ?? p.descriptionNotGenerated)
 
         return
       }
@@ -63,7 +66,7 @@ export function IdentitySection({ onSaved, profile }: { onSaved: () => void; pro
       setText(result.description ?? '')
       onSaved()
     } catch (err) {
-      notifyError(err, 'Failed to generate description')
+      notifyError(err, p.failedGenerateDescription)
     } finally {
       setGenerating(false)
     }
@@ -73,30 +76,28 @@ export function IdentitySection({ onSaved, profile }: { onSaved: () => void; pro
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">Identity</PanelSectionLabel>
-          {profile.description_auto && <PanelPill tone="warn">review</PanelPill>}
-          {dirty && <span className="text-[0.65rem] text-muted-foreground">unsaved</span>}
+          <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">{p.identityTitle}</PanelSectionLabel>
+          {profile.description_auto && <PanelPill tone="warn">{p.identityReview}</PanelPill>}
+          {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.identityUnsaved}</span>}
         </div>
         <GenerateButton
           disabled={busy}
           generating={generating}
-          generatingLabel="Generating…"
-          label="Generate description"
+          generatingLabel={p.generatingDescription}
+          label={p.generateDescription}
           onGenerate={() => void handleGenerate()}
           size="icon"
           variant="ghost"
         />
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        What this profile is good at. Used to route kanban work to the right profile.
-      </p>
+      <p className="text-xs text-muted-foreground">{p.identityDesc}</p>
 
       <Textarea
         className="min-h-20 text-xs"
         disabled={busy}
         onChange={event => setText(event.target.value)}
-        placeholder="e.g. Frontend specialist — React, design systems, accessibility."
+        placeholder={p.identityPlaceholder}
         value={text}
       />
 
@@ -110,7 +111,7 @@ export function IdentitySection({ onSaved, profile }: { onSaved: () => void; pro
       <div className="flex justify-end">
         <Button disabled={!dirty || busy} onClick={() => void handleSave()} size="sm">
           <Save />
-          {saving ? 'Saving…' : 'Save description'}
+          {saving ? p.saving : p.saveDescription}
         </Button>
       </div>
     </section>

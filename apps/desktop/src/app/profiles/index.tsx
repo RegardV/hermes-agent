@@ -30,10 +30,11 @@ import {
   updateKanbanBoardTeam,
   updateProfileSoul
 } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import { AlertTriangle, Save } from '@/lib/icons'
 import { profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
+import { profileInitial, profileLabel } from '@/lib/profile-label'
 import { slug } from '@/lib/sanitize'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -115,8 +116,13 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
       return profiles ?? []
     }
 
+    // Match the display name too, or an agent renamed to "Jeeves" can't be
+    // found by the only name the roster shows.
     return profiles.filter(
-      profile => profile.name.toLowerCase().includes(q) || (profile.model ?? '').toLowerCase().includes(q)
+      profile =>
+        profile.name.toLowerCase().includes(q) ||
+        profileLabel(profile).toLowerCase().includes(q) ||
+        (profile.model ?? '').toLowerCase().includes(q)
     )
   }, [profiles, query])
 
@@ -305,21 +311,18 @@ function ProfileRow({
   profile: ProfileInfo
 }) {
   const colors = useStore($profileColors)
+  const label = profileLabel(profile)
 
   return (
     <PanelListRow
       active={active}
       lead={
-        <ProfileGlyph
-          color={resolveProfileColor(profile.name, colors)}
-          isDefault={profile.is_default}
-          name={profile.name}
-        />
+        <ProfileGlyph color={resolveProfileColor(profile.name, colors)} isDefault={profile.is_default} label={label} />
       }
       menu={menu}
       onSelect={onSelect}
       rowKey={profile.name}
-      title={profile.name}
+      title={label}
     />
   )
 }
@@ -327,18 +330,12 @@ function ProfileRow({
 // Leading glyph for a profile row, mirroring the sidebar rail: the default
 // profile gets the `home` icon; named profiles get a soft color-tinted square
 // with their initial in the profile's color.
-function ProfileGlyph({ color, isDefault, name }: { color: null | string; isDefault: boolean; name: string }) {
+function ProfileGlyph({ color, isDefault, label }: { color: null | string; isDefault: boolean; label: string }) {
   if (isDefault) {
     return <Codicon className="shrink-0 text-muted-foreground/70" name="home" size="0.9rem" />
   }
 
   const hue = color ?? 'var(--ui-text-quaternary)'
-
-  const initial =
-    name
-      .replace(/[^a-z0-9]/gi, '')
-      .charAt(0)
-      .toUpperCase() || '?'
 
   return (
     <span
@@ -346,7 +343,7 @@ function ProfileGlyph({ color, isDefault, name }: { color: null | string; isDefa
       className="grid size-4 shrink-0 place-items-center rounded-[3px] text-[0.5rem] font-semibold uppercase leading-none"
       style={{ backgroundColor: profileColorSoft(hue, 22), color: color ?? undefined }}
     >
-      {initial}
+      {profileInitial(label)}
     </span>
   )
 }
@@ -412,8 +409,8 @@ const loadTeams = async (profile: string): Promise<ToggleItem[]> =>
   (await getKanbanBoards()).boards.map(board => ({
     description:
       board.roster && board.roster.length > 0
-        ? `${board.roster.length} member${board.roster.length === 1 ? '' : 's'}`
-        : 'open to every profile',
+        ? translateNow('profiles.teamMembers', board.roster.length)
+        : translateNow('profiles.teamOpenToAll'),
     enabled: (board.roster ?? []).includes(profile),
     label: board.name || board.slug,
     name: board.slug
@@ -426,7 +423,7 @@ const saveTeam = async (profile: string, slug: string, enabled: boolean) => {
   const board = (await getKanbanBoards()).boards.find(b => b.slug === slug)
 
   if (!board) {
-    throw new Error(`Board ${slug} no longer exists`)
+    throw new Error(translateNow('profiles.teamMissing', slug))
   }
 
   const current = board.roster ?? []
@@ -458,12 +455,12 @@ function ProfileDetail({
           type="button"
         >
           <Codicon name="arrow-left" size="0.7rem" />
-          All agents
+          {p.allAgents}
         </button>
 
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profile.name}</h3>
+            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profileLabel(profile)}</h3>
             {profile.is_default && <PanelPill tone="good">{p.defaultBadge}</PanelPill>}
             {profile.has_env && <PanelPill tone="muted">.env</PanelPill>}
           </div>
@@ -496,25 +493,31 @@ function ProfileDetail({
 
       <ToggleListSection
         load={loadToolsets}
+        loadFailedLabel={p.failedLoadTools}
+        loadingLabel={p.toolsLoading}
         profile={profile.name}
-        subtitle="Toolsets this profile can use."
-        title="Tools"
+        subtitle={p.toolsSubtitle}
+        title={p.toolsTitle}
         toggle={saveToolset}
       />
 
       <ToggleListSection
         load={loadSkills}
+        loadFailedLabel={p.failedLoadSkills}
+        loadingLabel={p.skillsLoading}
         profile={profile.name}
-        subtitle="Skills installed in this profile."
-        title="Skills"
+        subtitle={p.skillsSubtitle}
+        title={p.skillsTitle}
         toggle={saveSkill}
       />
 
       <ToggleListSection
         load={loadTeams}
+        loadFailedLabel={p.failedLoadTeams}
+        loadingLabel={p.teamsLoading}
         profile={profile.name}
-        subtitle="Boards whose work this profile can be assigned."
-        title="Teams"
+        subtitle={p.teamsSubtitle}
+        title={p.teamsTitle}
         toggle={saveTeam}
       />
 
@@ -717,7 +720,7 @@ function CreateProfileDialog({
                 <SelectItem value="__none__">{p.cloneFromNone}</SelectItem>
                 {profiles.map(profile => (
                   <SelectItem key={profile.name} value={profile.name}>
-                    {profile.name}
+                    {profileLabel(profile)}
                   </SelectItem>
                 ))}
               </SelectContent>

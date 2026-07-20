@@ -16,6 +16,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { createProfile, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
+import { profileLabel } from '@/lib/profile-label'
 import { cn } from '@/lib/utils'
 import type { ProfileInfo } from '@/types/hermes'
 
@@ -132,7 +133,7 @@ export function CreateProfileDialog({
                 <SelectItem value="__none__">{p.cloneFromNone}</SelectItem>
                 {profiles.map(profile => (
                   <SelectItem key={profile.name} value={profile.name}>
-                    {profile.name}
+                    {profileLabel(profile)}
                   </SelectItem>
                 ))}
               </SelectContent>
