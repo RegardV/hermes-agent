@@ -662,6 +662,14 @@ export interface ProfileCreatePayload {
 }
 
 export interface ProfileInfo {
+  /** Role description — the signal the kanban decomposer routes work on. */
+  description?: string
+  /** True when the description came from the auto-describer and is unconfirmed. */
+  description_auto?: boolean
+  /** Human-facing name. Empty falls back to `name`. Ships on export. */
+  display_name?: string
+  /** Whether an avatar image exists on disk for this profile. */
+  has_avatar?: boolean
   has_env: boolean
   is_default: boolean
   model: null | string

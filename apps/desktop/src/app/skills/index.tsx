@@ -194,13 +194,15 @@ export function SkillsView({ setStatusbarItemGroup: _setStatusbarItemGroup, ...p
     error: skillsError
   } = useQuery({
     queryKey: SKILLS_QUERY_KEY,
-    queryFn: getSkills,
+    // Wrapped, not passed by reference: react-query hands queryFn a context
+    // object, which would land in the optional profile arg.
+    queryFn: () => getSkills(),
     staleTime: 0
   })
 
   const { data: toolsets, isError: toolsetsFailed } = useQuery({
     queryKey: TOOLSETS_QUERY_KEY,
-    queryFn: getToolsets,
+    queryFn: () => getToolsets(),
     staleTime: 0
   })
 

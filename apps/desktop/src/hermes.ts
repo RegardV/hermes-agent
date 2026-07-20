@@ -233,6 +233,27 @@ function profileScoped(): { profile?: string } {
   return _apiProfile ? { profile: _apiProfile } : {}
 }
 
+/** Append `?profile=<name>` so ONE request targets another profile's config.
+ *
+ *  Deliberately not `request.profile`: that routes the call to a pooled
+ *  per-profile backend *process* (electron/main.ts ensureBackend), so browsing
+ *  profiles in the dashboard would spawn a Python backend each. The primary
+ *  backend already honors a `profile` query param on ~130 endpoints via
+ *  `_profile_scope()`, which redirects HERMES_HOME for the request only.
+ *
+ *  Carrying the target in the URL (not module state) is also what makes this
+ *  race-free: two in-flight calls for different profiles can't read each
+ *  other's scope. Omit `target` to keep the app-wide active profile. */
+function withProfile(path: string, target?: null | string): string {
+  if (!target) {
+    return path
+  }
+
+  const separator = path.includes('?') ? '&' : '?'
+
+  return `${path}${separator}profile=${encodeURIComponent(target)}`
+}
+
 /** Options for a plugin REST call — mirrors the app's own `hermesDesktop.api`
  *  shape, minus the path (which is namespace-derived). */
 export interface PluginRestOptions {
@@ -853,10 +874,10 @@ export function getMemoryProviderOAuthStatus(provider: string): Promise<MemoryPr
   })
 }
 
-export function getSkills(): Promise<SkillInfo[]> {
+export function getSkills(target?: null | string): Promise<SkillInfo[]> {
   return window.hermesDesktop.api<SkillInfo[]>({
     ...profileScoped(),
-    path: '/api/skills'
+    path: withProfile('/api/skills', target)
   })
 }
 
@@ -901,12 +922,18 @@ export function editLearningNode(id: string, content: string): Promise<{ message
   })
 }
 
-export function toggleSkill(name: string, enabled: boolean): Promise<{ ok: boolean; name: string; enabled: boolean }> {
+export function toggleSkill(
+  name: string,
+  enabled: boolean,
+  target?: null | string
+): Promise<{ ok: boolean; name: string; enabled: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean; name: string; enabled: boolean }>({
     ...profileScoped(),
     path: '/api/skills/toggle',
     method: 'PUT',
-    body: { name, enabled }
+    // These write endpoints take the target in the body (SkillToggle.profile),
+    // which the backend prefers over the query param.
+    body: { name, enabled, profile: target ?? undefined }
   })
 }
 
@@ -968,22 +995,23 @@ export function getMcpOAuthFlow(flowId: string): Promise<McpOAuthFlow> {
   })
 }
 
-export function getToolsets(): Promise<ToolsetInfo[]> {
+export function getToolsets(target?: null | string): Promise<ToolsetInfo[]> {
   return window.hermesDesktop.api<ToolsetInfo[]>({
     ...profileScoped(),
-    path: '/api/tools/toolsets'
+    path: withProfile('/api/tools/toolsets', target)
   })
 }
 
 export function toggleToolset(
   name: string,
-  enabled: boolean
+  enabled: boolean,
+  target?: null | string
 ): Promise<{ ok: boolean; name: string; enabled: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean; name: string; enabled: boolean }>({
     ...profileScoped(),
     path: `/api/tools/toolsets/${encodeURIComponent(name)}`,
     method: 'PUT',
-    body: { enabled }
+    body: { enabled, profile: target ?? undefined }
   })
 }
 
@@ -1232,6 +1260,100 @@ export function updateProfileSoul(name: string, content: string): Promise<{ ok: 
   })
 }
 
+export function updateProfileDescription(
+  name: string,
+  description: string
+): Promise<{ ok: boolean; description: string; description_auto: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean; description: string; description_auto: boolean }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/description`,
+    method: 'PUT',
+    body: { description }
+  })
+}
+
+/** Generate a description via the auxiliary LLM. Failure comes back as
+ *  `ok: false` + `reason` (no aux client, LLM error) rather than an HTTP error. */
+export function describeProfileAuto(
+  name: string,
+  overwrite = true
+): Promise<{ ok: boolean; reason: null | string; description: null | string; description_auto: boolean }> {
+  return window.hermesDesktop.api<{
+    ok: boolean
+    reason: null | string
+    description: null | string
+    description_auto: boolean
+  }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/describe-auto`,
+    method: 'POST',
+    body: { overwrite },
+    timeoutMs: 120_000
+  })
+}
+
+export function updateProfileDisplayName(name: string, displayName: string): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/display-name`,
+    method: 'PUT',
+    body: { display_name: displayName }
+  })
+}
+
+/** Replace a profile's avatar. The backend sniffs the image type from the
+ *  bytes, so a mislabeled file is rejected rather than stored. */
+export function setProfileAvatar(
+  name: string,
+  file: { bytes: ArrayBuffer; contentType?: string; filename: string }
+): Promise<{ ok: boolean; mime: string }> {
+  return window.hermesDesktop.api<{ ok: boolean; mime: string }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/avatar`,
+    method: 'POST',
+    upload: file
+  })
+}
+
+export function deleteProfileAvatar(name: string): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/avatar`,
+    method: 'DELETE'
+  })
+}
+
+/** A kanban board. A board IS a team: `roster` is the set of profiles its
+ *  decomposer may route work to (empty = every installed profile). */
+export interface KanbanBoard {
+  default_assignee?: string
+  name: string
+  orchestrator_profile?: string
+  roster?: string[]
+  slug: string
+}
+
+export function getKanbanBoards(): Promise<{ boards: KanbanBoard[]; current: string }> {
+  return pluginRest<{ boards: KanbanBoard[]; current: string }>('kanban', '/boards')
+}
+
+/** Replace a board's team. Pass the full roster — the endpoint treats an
+ *  omitted `roster` as "leave unchanged" and `[]` as "open to everyone". */
+export function updateKanbanBoardTeam(slug: string, roster: string[]): Promise<{ board: KanbanBoard }> {
+  return pluginRest<{ board: KanbanBoard }>('kanban', `/boards/${encodeURIComponent(slug)}`, {
+    method: 'PATCH',
+    body: { roster }
+  })
+}
+
+/** Set a team's lead (owns the root task after fan-out) and its fallback
+ *  assignee. Empty string clears either, falling back to the global
+ *  `kanban.*` config and then to the default profile. */
+export function updateKanbanBoardLead(
+  slug: string,
+  lead: { default_assignee?: string; orchestrator_profile?: string }
+): Promise<{ board: KanbanBoard }> {
+  return pluginRest<{ board: KanbanBoard }>('kanban', `/boards/${encodeURIComponent(slug)}`, {
+    method: 'PATCH',
+    body: lead
+  })
+}
+
 export function getProfileSetupCommand(name: string): Promise<ProfileSetupCommand> {
   return window.hermesDesktop.api<ProfileSetupCommand>({
     path: `/api/profiles/${encodeURIComponent(name)}/setup-command`
@@ -1444,21 +1566,23 @@ export function scanSkillHub(identifier: string): Promise<SkillHubScanResult> {
   })
 }
 
-export function installSkillFromHub(identifier: string): Promise<ActionResponse> {
+export function installSkillFromHub(identifier: string, target?: null | string): Promise<ActionResponse> {
   return window.hermesDesktop.api<ActionResponse>({
     ...profileScoped(),
     path: '/api/skills/hub/install',
     method: 'POST',
-    body: { identifier }
+    // Spawns `hermes -p <target> skills install …` backend-side, so the skill
+    // lands in that profile's skills dir rather than the dashboard's.
+    body: { identifier, profile: target ?? undefined }
   })
 }
 
-export function uninstallSkillFromHub(name: string): Promise<ActionResponse> {
+export function uninstallSkillFromHub(name: string, target?: null | string): Promise<ActionResponse> {
   return window.hermesDesktop.api<ActionResponse>({
     ...profileScoped(),
     path: '/api/skills/hub/uninstall',
     method: 'POST',
-    body: { name }
+    body: { name, profile: target ?? undefined }
   })
 }
 

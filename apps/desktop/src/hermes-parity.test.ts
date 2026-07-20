@@ -5,7 +5,9 @@ import {
   getMcpCatalog,
   getMemoryStatus,
   getSkillHubSources,
+  getSkills,
   getToolsetModels,
+  getToolsets,
   installSkillFromHub,
   resetMemory,
   runDebugShare,
@@ -13,7 +15,8 @@ import {
   selectToolsetModel,
   setCuratorPaused,
   setMcpServerEnabled,
-  testMcpServer
+  testMcpServer,
+  toggleSkill
 } from './hermes'
 
 describe('Hermes REST parity helpers (hub / mcp / maintenance)', () => {
@@ -80,6 +83,49 @@ describe('Hermes REST parity helpers (hub / mcp / maintenance)', () => {
         body: { enabled: false }
       })
     )
+  })
+
+  // The profiles panel edits OTHER profiles. Targeting must ride on the
+  // request itself (query for reads, body.profile for writes) and must never
+  // set `request.profile` — that routes to a pooled per-profile backend
+  // process instead of scoping the call.
+  describe('per-profile targeting', () => {
+    it('scopes reads with a profile query param', async () => {
+      await getSkills('family')
+      await getToolsets('family')
+
+      expect(api).toHaveBeenNthCalledWith(1, expect.objectContaining({ path: '/api/skills?profile=family' }))
+      expect(api).toHaveBeenNthCalledWith(2, expect.objectContaining({ path: '/api/tools/toolsets?profile=family' }))
+      expect(api).not.toHaveBeenCalledWith(expect.objectContaining({ profile: 'family' }))
+    })
+
+    it('scopes writes with body.profile', async () => {
+      await toggleSkill('gif-search', false, 'family')
+      await installSkillFromHub('official/gifs/gif-search', 'family')
+
+      expect(api).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ body: { name: 'gif-search', enabled: false, profile: 'family' } })
+      )
+      expect(api).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ body: { identifier: 'official/gifs/gif-search', profile: 'family' } })
+      )
+    })
+
+    it('leaves calls unscoped when no profile is given', async () => {
+      await getSkills()
+
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({ path: '/api/skills' }))
+    })
+
+    it('appends to a path that already has a query', async () => {
+      await searchSkillsHub('gif', 'official', 5)
+      api.mockClear()
+      await getSkills('a/b')
+
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({ path: '/api/skills?profile=a%2Fb' }))
+    })
   })
 
   it('reads the MCP catalog', async () => {
