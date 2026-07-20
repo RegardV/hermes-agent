@@ -234,6 +234,10 @@ _DEFAULT_EXPORT_EXCLUDE_ROOT = frozenset({
 # a portable, credential-free snapshot of the user-facing surface
 # (#58394). Add new artifacts here when introduced in ``hermes_constants``.
 _DEFAULT_EXPORT_INCLUDE_ROOT = frozenset({
+    # Identity — the agent's name, role description and avatar. These
+    # describe WHO the agent is, so they travel with it: a shipped agent
+    # that arrives nameless and faceless isn't the same agent.
+    "profile.yaml", "avatar",
     # Configuration / persona
     "config.yaml", "SOUL.md", "MEMORY.md", "USER.md", "todo.json",
     "system_prompt.md", "AGENTS.md", "CLAUDE.md", ".cursorrules",
@@ -650,6 +654,13 @@ class ProfileInfo:
     # surfaces a "review" badge in this case so the user can edit or
     # accept.
     description_auto: bool = False
+    # Human-facing name. Empty means the UI falls back to ``name``, so a
+    # profile always renders with *something*.
+    display_name: str = ""
+    # True when the profile has an ``avatar`` image file on disk. The bytes
+    # are served separately — this is just the "is there one" flag the
+    # roster/card views need.
+    has_avatar: bool = False
 
 
 def _read_distribution_meta(profile_dir: Path) -> tuple:
@@ -812,28 +823,109 @@ def _profile_yaml_path(profile_dir: Path) -> Path:
     return profile_dir / "profile.yaml"
 
 
+_EMPTY_PROFILE_META: dict = {
+    "description": "",
+    "description_auto": False,
+    # Human-facing name — free of the [a-z0-9_-] constraint the directory
+    # name carries. Empty means "use the profile name".
+    "display_name": "",
+    # MIME type of the profile's avatar image, stored alongside as the
+    # extensionless ``avatar`` file. Empty means no avatar. Kept here rather
+    # than in the filename so one allow-list entry covers every format and
+    # the export/distribution path needs no per-extension knowledge.
+    "avatar_mime": "",
+}
+
+
+# Avatar images are stored extensionless as ``<profile_dir>/avatar`` with the
+# type recorded in profile.yaml, so one export/distribution allow-list entry
+# covers every format.
+AVATAR_FILENAME = "avatar"
+
+# Raster formats a browser renders inline without plugins. SVG is deliberately
+# absent: it is a script-bearing document, and the desktop renders avatars in
+# a privileged context.
+_AVATAR_MAGIC: tuple = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+)
+
+MAX_AVATAR_BYTES = 4 * 1024 * 1024
+
+
+def avatar_path(profile_dir: Path) -> Path:
+    return profile_dir / AVATAR_FILENAME
+
+
+def sniff_avatar_mime(data: bytes) -> Optional[str]:
+    """Return the image type of ``data``, or None if it isn't a supported image.
+
+    Sniffs magic bytes rather than trusting a client-supplied content type or
+    filename extension: the avatar is written to disk and later served back,
+    so a mislabeled payload would be stored and echoed with a type it isn't.
+    """
+    for magic, mime in _AVATAR_MAGIC:
+        if data.startswith(magic):
+            return mime
+    # WEBP is RIFF-framed: "RIFF" <4-byte size> "WEBP".
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def write_avatar(profile_dir: Path, data: bytes) -> str:
+    """Store ``data`` as the profile's avatar. Returns the detected MIME type.
+
+    Raises ValueError for an oversized payload or a non-image, so the caller
+    can turn either into a 400 rather than persisting junk.
+    """
+    if not profile_dir.is_dir():
+        raise FileNotFoundError(f"profile directory does not exist: {profile_dir}")
+    if not data:
+        raise ValueError("avatar is empty")
+    if len(data) > MAX_AVATAR_BYTES:
+        raise ValueError(
+            f"avatar is {len(data)} bytes; the limit is {MAX_AVATAR_BYTES}"
+        )
+    mime = sniff_avatar_mime(data)
+    if mime is None:
+        raise ValueError("avatar must be a PNG, JPEG, GIF or WEBP image")
+    avatar_path(profile_dir).write_bytes(data)
+    write_profile_meta(profile_dir, avatar_mime=mime)
+    return mime
+
+
+def clear_avatar(profile_dir: Path) -> None:
+    """Remove the profile's avatar. Idempotent."""
+    avatar_path(profile_dir).unlink(missing_ok=True)
+    write_profile_meta(profile_dir, avatar_mime="")
+
+
 def read_profile_meta(profile_dir: Path) -> dict:
     """Read ``<profile_dir>/profile.yaml`` and return a dict.
 
-    Returns ``{"description": "", "description_auto": False}`` when the
-    file is missing or unreadable. Never raises — a corrupt
-    profile.yaml on an unrelated profile must not break
-    ``hermes profile list``.
+    Returns the empty-meta defaults when the file is missing or
+    unreadable. Never raises — a corrupt profile.yaml on an unrelated
+    profile must not break ``hermes profile list``.
     """
     path = _profile_yaml_path(profile_dir)
     if not path.is_file():
-        return {"description": "", "description_auto": False}
+        return dict(_EMPTY_PROFILE_META)
     try:
         import yaml
         with open(path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception:
-        return {"description": "", "description_auto": False}
+        return dict(_EMPTY_PROFILE_META)
     if not isinstance(data, dict):
-        return {"description": "", "description_auto": False}
+        return dict(_EMPTY_PROFILE_META)
     return {
         "description": str(data.get("description") or "").strip(),
         "description_auto": bool(data.get("description_auto", False)),
+        "display_name": str(data.get("display_name") or "").strip(),
+        "avatar_mime": str(data.get("avatar_mime") or "").strip(),
     }
 
 
@@ -842,6 +934,8 @@ def write_profile_meta(
     *,
     description: Optional[str] = None,
     description_auto: Optional[bool] = None,
+    display_name: Optional[str] = None,
+    avatar_mime: Optional[str] = None,
 ) -> None:
     """Update ``<profile_dir>/profile.yaml`` in place.
 
@@ -866,6 +960,10 @@ def write_profile_meta(
         existing["description"] = description.strip()
     if description_auto is not None:
         existing["description_auto"] = bool(description_auto)
+    if display_name is not None:
+        existing["display_name"] = str(display_name).strip()
+    if avatar_mime is not None:
+        existing["avatar_mime"] = str(avatar_mime).strip()
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(existing, f, sort_keys=False, default_flow_style=False)
 
@@ -899,6 +997,8 @@ def list_profiles() -> List[ProfileInfo]:
             distribution_source=dist_source,
             description=meta.get("description", ""),
             description_auto=meta.get("description_auto", False),
+            display_name=meta.get("display_name", ""),
+            has_avatar=avatar_path(default_home).is_file(),
         ))
 
     # Named profiles
@@ -941,6 +1041,8 @@ def list_profiles() -> List[ProfileInfo]:
                 distribution_source=dist_source,
                 description=meta.get("description", ""),
                 description_auto=meta.get("description_auto", False),
+                display_name=meta.get("display_name", ""),
+                has_avatar=avatar_path(entry).is_file(),
             ))
 
     return profiles

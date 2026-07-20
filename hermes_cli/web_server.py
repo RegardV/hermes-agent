@@ -14083,6 +14083,10 @@ class ProfileDescriptionUpdate(BaseModel):
     description: str = ""
 
 
+class ProfileDisplayNameUpdate(BaseModel):
+    display_name: str = ""
+
+
 class ProfileModelUpdate(BaseModel):
     provider: str
     model: str
@@ -14111,6 +14115,8 @@ def _profile_to_dict(info) -> Dict[str, Any]:
         "gateway_running": bool(_profile_attr(info, "gateway_running", False)),
         "description": _profile_attr(info, "description", "") or "",
         "description_auto": bool(_profile_attr(info, "description_auto", False)),
+        "display_name": _profile_attr(info, "display_name", "") or "",
+        "has_avatar": bool(_profile_attr(info, "has_avatar", False)),
         "distribution_name": _profile_attr(info, "distribution_name"),
         "distribution_version": _profile_attr(info, "distribution_version"),
         "distribution_source": _profile_attr(info, "distribution_source"),
@@ -14595,6 +14601,82 @@ async def update_profile_description_endpoint(name: str, body: ProfileDescriptio
         _log.exception("PUT /api/profiles/%s/description failed", name)
         raise HTTPException(status_code=500, detail=str(e))
     return {"ok": True, "description": text, "description_auto": False}
+
+
+@app.put("/api/profiles/{name}/display-name")
+async def update_profile_display_name_endpoint(name: str, body: ProfileDisplayNameUpdate):
+    """Set the profile's human-facing name.
+
+    Distinct from the profile *name*, which is a directory name constrained
+    to ``[a-z0-9_-]``. Empty clears it and the UI falls back to the profile
+    name. Travels with the profile on export/distribution.
+    """
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    text = (body.display_name or "").strip()
+    if len(text) > 120:
+        raise HTTPException(status_code=400, detail="display name is too long (max 120)")
+    try:
+        profiles_mod.write_profile_meta(profile_dir, display_name=text)
+    except Exception as e:
+        _log.exception("PUT /api/profiles/%s/display-name failed", name)
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True, "display_name": text}
+
+
+@app.get("/api/profiles/{name}/avatar")
+async def get_profile_avatar_endpoint(name: str):
+    """Serve the profile's avatar image, 404 when it has none."""
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    path = profiles_mod.avatar_path(profile_dir)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="profile has no avatar")
+    data = path.read_bytes()
+    # Re-sniff rather than trusting the recorded type: profile.yaml is
+    # hand-editable, and the recorded mime is what we would echo back.
+    mime = profiles_mod.sniff_avatar_mime(data)
+    if mime is None:
+        raise HTTPException(status_code=404, detail="avatar is not a supported image")
+    return Response(
+        content=data,
+        media_type=mime,
+        # The path is stable per profile, so without this a replaced avatar
+        # keeps rendering the old bytes until the app restarts.
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.post("/api/profiles/{name}/avatar")
+async def set_profile_avatar_endpoint(name: str, file: UploadFile = File(...)):
+    """Replace the profile's avatar. Type is sniffed from the bytes, not the
+    upload's filename or declared content type."""
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    # Bounded read: refuse oversized uploads without buffering them whole.
+    data = await file.read(profiles_mod.MAX_AVATAR_BYTES + 1)
+    try:
+        mime = profiles_mod.write_avatar(profile_dir, data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        _log.exception("POST /api/profiles/%s/avatar failed", name)
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True, "mime": mime}
+
+
+@app.delete("/api/profiles/{name}/avatar")
+async def delete_profile_avatar_endpoint(name: str):
+    from hermes_cli import profiles as profiles_mod
+    profile_dir = _resolve_profile_dir(name)
+    try:
+        profiles_mod.clear_avatar(profile_dir)
+    except Exception as e:
+        _log.exception("DELETE /api/profiles/%s/avatar failed", name)
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"ok": True}
 
 
 @app.put("/api/profiles/{name}/model")
