@@ -1290,6 +1290,29 @@ export function describeProfileAuto(
   })
 }
 
+export function getProfileModelOptions(target: string): Promise<ModelOptionsResponse> {
+  return window.hermesDesktop.api<ModelOptionsResponse>({
+    ...profileScoped(),
+    // explicit_only: the picker offers what THIS profile can actually reach.
+    // A model whose provider has no credentials in that profile would be
+    // selectable but unusable.
+    path: withProfile('/api/model/options?explicit_only=1', target),
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  })
+}
+
+export function updateProfileModel(
+  name: string,
+  provider: string,
+  model: string
+): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    path: `/api/profiles/${encodeURIComponent(name)}/model`,
+    method: 'PUT',
+    body: { provider, model }
+  })
+}
+
 export function updateProfileDisplayName(name: string, displayName: string): Promise<{ ok: boolean }> {
   return window.hermesDesktop.api<{ ok: boolean }>({
     path: `/api/profiles/${encodeURIComponent(name)}/display-name`,

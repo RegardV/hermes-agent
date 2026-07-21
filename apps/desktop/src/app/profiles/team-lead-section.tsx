@@ -18,7 +18,15 @@ const INHERIT = '__inherit__'
 /** Per-team lead + fallback assignee. Only teams this profile belongs to are
  *  listed: a lead who isn't on the roster can't be routed work, so offering
  *  every board here would invite a config that silently strands tasks. */
-export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; profiles: ProfileInfo[] }) {
+export function TeamLeadSection({
+  profile,
+  profiles,
+  refreshKey
+}: {
+  profile: ProfileInfo
+  profiles: ProfileInfo[]
+  refreshKey: number
+}) {
   const { t } = useI18n()
   const p = t.profiles
   const [boards, setBoards] = useState<null | KanbanBoard[]>(null)
@@ -45,7 +53,7 @@ export function TeamLeadSection({ profile, profiles }: { profile: ProfileInfo; p
     setBoards(null)
     setError(null)
     void load()
-  }, [load, profile.name])
+  }, [load, profile.name, refreshKey])
 
   async function handleChange(board: KanbanBoard, field: 'default_assignee' | 'orchestrator_profile', value: string) {
     const next = value === INHERIT ? '' : value

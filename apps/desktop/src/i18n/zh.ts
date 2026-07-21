@@ -1667,7 +1667,14 @@ export const zh: Translations = {
     teamFallbackRole: '兜底',
     teamInheritDefault: '继承全局默认',
     teamUpdated: '团队已更新',
-    failedUpdateTeam: '无法更新团队'
+    failedUpdateTeam: '无法更新团队',
+    modelTitle: '模型',
+    modelDesc: '此智能体运行的模型。仅显示其自身凭据可访问的模型。',
+    modelLoading: '正在加载模型…',
+    modelSaved: '模型已保存',
+    modelUnavailable: '不可用',
+    failedLoadModels: '加载模型失败',
+    failedSaveModel: '无法设置模型',
   },
 
   cron: {

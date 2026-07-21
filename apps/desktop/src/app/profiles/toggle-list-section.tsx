@@ -22,6 +22,9 @@ interface ToggleListSectionProps {
    *  component never has to build sentences out of its own title. */
   loadFailedLabel: string
   loadingLabel: string
+  /** Fired after a successful write. Teams membership drives what the team-lead
+   *  picker can show, so that section has to reload when this list changes. */
+  onChanged?: () => void
   profile: string
   /** Persist one toggle for `profile`. */
   toggle: (profile: string, name: string, enabled: boolean) => Promise<unknown>
@@ -36,6 +39,7 @@ export function ToggleListSection({
   load,
   loadFailedLabel,
   loadingLabel,
+  onChanged,
   profile,
   subtitle,
   title,
@@ -75,6 +79,7 @@ export function ToggleListSection({
 
     try {
       await toggle(profile, item.name, enabled)
+      onChanged?.()
     } catch (err) {
       setItems(current => current?.map(i => (i.name === item.name ? { ...i, enabled: !enabled } : i)) ?? current)
       notifyError(err, t.profiles.failedToggle(item.label))

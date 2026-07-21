@@ -1483,7 +1483,14 @@ export const en: Translations = {
     teamFallbackRole: 'Fallback',
     teamInheritDefault: 'Inherit global default',
     teamUpdated: 'Team updated',
-    failedUpdateTeam: 'Could not update the team'
+    failedUpdateTeam: 'Could not update the team',
+    modelTitle: 'Model',
+    modelDesc: 'Which model this agent runs on. Only models its own credentials can reach.',
+    modelLoading: 'Loading models…',
+    modelSaved: 'Model saved',
+    modelUnavailable: 'unavailable',
+    failedLoadModels: 'Failed to load models',
+    failedSaveModel: 'Could not set the model',
   },
 
   cron: {

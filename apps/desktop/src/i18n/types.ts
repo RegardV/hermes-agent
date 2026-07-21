@@ -1254,6 +1254,13 @@ export interface Translations {
     teamInheritDefault: string
     teamUpdated: string
     failedUpdateTeam: string
+    modelTitle: string
+    modelDesc: string
+    modelLoading: string
+    modelSaved: string
+    modelUnavailable: string
+    failedLoadModels: string
+    failedSaveModel: string
   }
 
   cron: {

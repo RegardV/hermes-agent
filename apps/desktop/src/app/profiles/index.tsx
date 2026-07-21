@@ -59,6 +59,7 @@ import {
 
 import { AgentCard, AppearanceSection } from './agent-card'
 import { IdentitySection } from './identity-section'
+import { ModelSection } from './model-section'
 import { TeamLeadSection } from './team-lead-section'
 import { type ToggleItem, ToggleListSection } from './toggle-list-section'
 
@@ -445,6 +446,9 @@ function ProfileDetail({
 }) {
   const { t } = useI18n()
   const p = t.profiles
+  // Bumped when team membership changes so TeamLeadSection — which lists only
+  // the teams this profile is on — reloads instead of showing a stale roster.
+  const [teamsVersion, setTeamsVersion] = useState(0)
 
   return (
     <PanelDetail>
@@ -491,6 +495,8 @@ function ProfileDetail({
 
       <IdentitySection onSaved={onRefresh} profile={profile} />
 
+      <ModelSection onSaved={onRefresh} profile={profile} />
+
       <ToggleListSection
         load={loadToolsets}
         loadFailedLabel={p.failedLoadTools}
@@ -515,13 +521,14 @@ function ProfileDetail({
         load={loadTeams}
         loadFailedLabel={p.failedLoadTeams}
         loadingLabel={p.teamsLoading}
+        onChanged={() => setTeamsVersion(v => v + 1)}
         profile={profile.name}
         subtitle={p.teamsSubtitle}
         title={p.teamsTitle}
         toggle={saveTeam}
       />
 
-      <TeamLeadSection profile={profile} profiles={allProfiles} />
+      <TeamLeadSection profile={profile} profiles={allProfiles} refreshKey={teamsVersion} />
 
       <SoulEditor profileName={profile.name} />
     </PanelDetail>
